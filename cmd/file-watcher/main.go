@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,8 @@ type Config struct {
 	SkipRoot       bool          `yaml:"skip_root"`
 	Separator      string        `yaml:"separator"`
 	Exec           []Command     `yaml:"exec"`
+	DirExec        []Command     `yaml:"dir_exec"`
+	FileExec       []Command     `yaml:"file_exec"`
 	CreateDirExec  []Command     `yaml:"create_dir_exec"`
 	DeleteDirExec  []Command     `yaml:"delete_dir_exec"`
 	ModifyDirExec  []Command     `yaml:"modify_dir_exec"`
@@ -69,6 +72,7 @@ func main() {
 		CheckInterval: config.CheckInterval,
 		Include:       config.Include,
 		Exclude:       config.Exclude,
+		FileHash:      file_watch.FileHashMD5{},
 		HandleFunc: func(id int, kind file_watch.EventKind, info file_watch.FileInfo) error {
 			if config.Preheat && id == 0 {
 				return nil
@@ -105,8 +109,14 @@ func main() {
 			default:
 				return errors.New("unknown kind")
 			}
+			var cmd2 []Command
+			if info.IsDir {
+				cmd2 = config.DirExec
+			} else {
+				cmd2 = config.FileExec
+			}
 			env := append(os.Environ(), FileInfoEnv(kind, &info)...)
-			for _, item := range [][]Command{config.Exec, cmds} {
+			for _, item := range [][]Command{config.Exec, cmd2, cmds} {
 				for _, c := range item {
 					cmd := exec.Command(c.Cmd, c.Args...)
 					if config.PrintCommand {
@@ -151,17 +161,25 @@ func OpenConfig(name string) (*Config, error) {
 }
 
 func GenDemoConfigFile(name string) {
+	cmd := Command{
+		Cmd:  "powershell",
+		Args: []string{"-C", "echo", `"$Env:FILE_WATCH_KIND $Env:FILE_WATCH_PATH"`},
+	}
+	if runtime.GOOS != "windows" {
+		cmd.Cmd = "bash"
+		cmd.Args = []string{"-c", "echo", "$FILE_WATCH_KIND $FILE_WATCH_PATH"}
+	}
 	data, err := yaml.Marshal(&Config{
-		Root:          "./",
+		Root:          ".",
 		CheckInterval: time.Second * 3,
 		Include:       []string{},
-		Exclude:       []string{".git", ".idea"},
-		PrintCommand:  true,
+		Exclude:       []string{"\\.git", "\\.idea"},
+		PrintCommand:  false,
 		Separator:     "/",
 		Exec: []Command{
 			{
 				Cmd:  "powershell",
-				Args: []string{"-C", "echo", "$Env:FILE_WATCH_PATH"},
+				Args: []string{"-C", "echo", `"$Env:FILE_WATCH_KIND_STR $Env:FILE_WATCH_PATH"`},
 			},
 		},
 		CreateDirExec:  nil,

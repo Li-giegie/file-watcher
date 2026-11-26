@@ -6,7 +6,7 @@
 
 - 纯 Go 实现，无第三方依赖（库本身零依赖）
 - 轮询 + MD5 哈希比对：即使修改时间变化但内容未变，也不会误报 `MODIFY`
-- 支持 `Include` / `Exclude` 正则过滤，排除目录时自动跳过其子树
+- 支持 `Include` / `Exclude` 正则过滤：`Exclude` 黑名单优先，`Include` 始终作为白名单生效；排除目录时自动跳过其子树
 - 事件回调携带完整文件信息（路径、大小、权限、修改时间、内容哈希）
 - 支持通过 `context` 控制生命周期，可随时 `Stop()`
 - 哈希算法可自定义（实现 `FileHash` 接口即可）
@@ -47,8 +47,8 @@ func main() {
 
     // 可选配置
     // w.CheckInterval = time.Second      // 轮询间隔，默认 3s
-    // w.Include = []string{`\.go$`}       // 只监控 .go 文件（正则）
-    // w.Exclude = []string{`\.git`}       // 排除 .git（正则）
+    // w.Include = []string{`\.go$`}       // 只监控 .go 文件（正则，白名单）
+    // w.Exclude = []string{`\.git`}       // 排除 .git（正则，黑名单，目录命中时剪掉整个子树）
 
     if err := w.Serve(context.Background()); err != nil {
         log.Fatalln(err)
@@ -64,13 +64,28 @@ type HandleFunc func(id int, kind EventKind, info FileInfo) error
 type Watcher struct {
     Root          string        // 监控根目录
     CheckInterval time.Duration // 轮询间隔，默认 3s
-    Include       []string      // 文件路径包含规则（正则，仅对文件生效）
-    Exclude       []string      // 路径排除规则（正则，目录命中时跳过整个子树）
+    Include       []string      // 保留规则（正则）：未配置时监控全部；配置后仅监控匹配的路径
+    Exclude       []string      // 忽略规则（正则）：优先级最高，命中即丢弃，目录命中时跳过整个子树
     ErrHandFunc   func(err error) error // walk 遇到错误时的自定义处理
     HandleFunc    HandleFunc    // 事件回调
     FileHash      FileHash      // 哈希实现，默认 MD5
 }
 ```
+
+### 过滤规则（Include / Exclude）
+
+匹配的是包含 `Root` 前缀的完整路径（Windows 下分隔符为 `\`），一条路径的保留判定为：
+
+> **保留 ⇔ 未命中 `Exclude` 且（`Include` 未配置 或 命中 `Include`）**
+
+| Exclude | Include | 实际效果 |
+|---|---|---|
+| 未配置 | 未配置 | 监控全部 |
+| 未配置 | 已配置 | 只监控命中 `Include` 的路径 |
+| 已配置 | 未配置 | 监控全部，排除命中 `Exclude` 的路径 |
+| 已配置 | 已配置 | 只监控命中 `Include` 且未被 `Exclude` 排除的路径 |
+
+注意：`Exclude` 命中后不再检查 `Include`（黑名单绝对优先）；`Include` 未命中的目录只跳过自身、仍会下钻遍历子项，因此 `Include = []string{`\.go$`}` 可以正常监控各级子目录下的 `.go` 文件。
 
 事件类型：`KindCreate`、`KindDelete`、`KindModify`。
 
@@ -107,7 +122,7 @@ go install github.com/Li-giegie/file-watcher/cmd/file-watcher
 
 ```bash
 # 生成示例配置文件
-./file-watcher -gen-demo-config
+./file-watcher -init
 
 # 指定配置文件启动（默认读取当前目录 .file-watch-config.yaml）
 ./file-watcher -config my-config.yaml
@@ -118,8 +133,8 @@ go install github.com/Li-giegie/file-watcher/cmd/file-watcher
 ```yaml
 root: "./"                  # 监控根目录
 check_interval: 3s          # 轮询间隔（Go duration 格式）
-include: []                 # 包含规则（正则）
-exclude: []                 # 排除规则（正则）
+include: []                 # 保留规则（正则，白名单，未配置时监控全部）
+exclude: []                 # 忽略规则（正则，黑名单优先，目录命中时跳过整个子树）
 print_command: false        # 是否打印执行的命令
 skip_root: false            # 是否跳过根目录本身的事件
 separator: ""               # 路径分隔符替换："/" 或 "\"，留空不处理
@@ -130,6 +145,10 @@ exec:
   - cmd: powershell
     args: [ "-C", "echo", "$Env:FILE_WATCH_PATH" ]
 
+# 按文件 / 目录执行的命令（均可选）
+dir_exec:  []
+file_exec: []
+
 # 按事件类型 / 文件类型分别执行的命令（均可选）
 create_dir_exec:   []
 delete_dir_exec:   []
@@ -139,7 +158,7 @@ delete_file_exec:  []
 modify_file_exec:  []
 ```
 
-每次事件先执行 `exec` 中的命令，再执行对应类型（如 `create_file_exec`）的命令。
+每次事件按 `exec` → `dir_exec` / `file_exec`（按路径类型二选一）→ 对应事件类型（如 `create_file_exec`）的顺序执行命令。
 
 ### 注入的环境变量
 

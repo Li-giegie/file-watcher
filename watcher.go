@@ -142,7 +142,7 @@ func (l *Watcher) check(id int, exclude, include regexpSlice) error {
 			}
 			return nil
 		}
-		if !info.IsDir() && len(include) > 0 && !include.MatchString(path) {
+		if len(include) > 0 && !include.MatchString(path) {
 			return nil
 		}
 		exists[path] = struct{}{}
