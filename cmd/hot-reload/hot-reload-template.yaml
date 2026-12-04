@@ -1,0 +1,23 @@
+"":
+  root: "."
+  cmd:
+    - isSync: false
+      name: echo
+      args:
+        - hot-reload
+  include: [ ]
+  exclude: [ \.vscode,\.git,\.idea,\.exe ]
+go:
+  root: .
+  cmd:
+    - isSync: true
+      name: go
+      args:
+        - build
+        - -o
+        - main.exe
+        - .
+    - isSync: false
+      name: ./main.exe
+  include: [ \.go ]
+  exclude: [ \.vscode,\.git,\.idea,\.exe,_test\.go,\.exe ]
