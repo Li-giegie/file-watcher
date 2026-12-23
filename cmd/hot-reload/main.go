@@ -35,38 +35,90 @@ var (
 
 func main() {
 	Init()
+	var err error
+	readPipeFile, writePipeFile, err = os.Pipe()
+	if err != nil {
+		log.Fatal(err)
+	}
 	defer func() {
 		writePipeFile.Close()
 		readPipeFile.Close()
 		KillCmd()
 	}()
-	var init bool
-	var err error
-	fileWatcher = file_watcher.NewWatcher(config.Root,
-		func(id int, kind file_watcher.EventKind, info file_watcher.FileInfo) error {
-			log.Println("[Active]", id, kind.String(), info.Path)
-			if id == 0 {
-				if init {
-					return nil
+
+	fileWatcher = file_watcher.NewWatcher(config.Root, Active)
+	fileWatcher.Include = config.Include
+	fileWatcher.Exclude = config.Exclude
+	go func() {
+		if err = fileWatcher.Serve(context.Background()); err != nil {
+			log.Fatal(err)
+		}
+	}()
+
+	b := make([]byte, 4096)
+	for {
+		n, err := os.Stdin.Read(b)
+		if err != nil {
+			println(err.Error())
+			os.Exit(1)
+		}
+		writePipeFile.Write(b[:n])
+		input := strings.TrimSpace(string(b[:n]))
+
+		switch input {
+		case "exit", "quit", "E", "Q":
+			fileWatcher.Stop()
+			println("bye~")
+			return
+		case "restart", "rs", "R":
+			fileWatcher.Stop()
+			go func() {
+				if err = fileWatcher.Serve(context.Background()); err != nil {
+					log.Fatal("restart err", err)
 				}
-				init = true
-				err = StartCmd()
-				return err
-			}
+			}()
+			log.Println("restart")
+		case "start", "S":
+			go func() {
+				if err = fileWatcher.Serve(context.Background()); err != nil {
+					log.Println("start error", err)
+				}
+			}()
+			log.Println("start")
+		case "stop", "sp":
+			fileWatcher.Stop()
+			log.Println("stop~")
+		case "kill-cmd", "K", "kc":
 			KillCmd()
-			time.Sleep(time.Millisecond * 500)
-			err = StartCmd()
-			return err
-		},
-		func(w *file_watcher.Watcher) {
-			w.Include = config.Include
-			w.Exclude = config.Exclude
-		})
-	go HandleCommand()
-	err = fileWatcher.Serve(context.Background())
-	if err != nil {
-		log.Fatal(err)
+			log.Println("kill-cmd~")
+		case "start-cmd", "sc":
+			StartCmd()
+			log.Println("start-cmd~")
+		case "help", "h":
+			println(`Command
+	start	开启检测	[ S ]
+	stop	停止检测	[ st ]
+	exit	退出进程	[E | quit | Q ]
+	restart	重新启动检测	[rs | R]
+	kill-cmd	杀死子进程	[ K | kc ]
+	start-cmd	启动子进程	[ sc ]
+	help	帮助		[h]`)
+		}
 	}
+}
+
+func Active(batch, batchIndex int, kind file_watcher.EventKind, info file_watcher.FileInfo) (err error) {
+	log.Println("[Active]", batch, batchIndex, kind.String(), info.Path)
+	if batch == 0 {
+		if batchIndex == 0 {
+			return StartCmd()
+		}
+		return nil
+	}
+	KillCmd()
+	time.Sleep(time.Millisecond * 500)
+	err = StartCmd()
+	return err
 }
 
 func StartCmd() error {
@@ -209,11 +261,6 @@ func Init() {
 		log.Fatalln("cmd is empty")
 	}
 	config = &cfg
-	var err error
-	readPipeFile, writePipeFile, err = os.Pipe()
-	if err != nil {
-		log.Fatal(err)
-	}
 }
 
 type Config struct {
@@ -381,38 +428,4 @@ func GetConfigTemplateName() []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func HandleCommand() {
-	b := make([]byte, 4096)
-	for {
-		n, err := os.Stdin.Read(b)
-		if err != nil {
-			println(err.Error())
-			os.Exit(1)
-		}
-		if n == 0 {
-			continue
-		}
-		writePipeFile.Write(b[:n])
-		input := strings.TrimSpace(string(b[:n]))
-
-		switch input {
-		case "exit", "quit", "E", "Q":
-			fileWatcher.Stop()
-			println("bye~")
-			return
-		case "restart", "rs", "R":
-			KillCmd()
-			if err = StartCmd(); err != nil {
-				log.Println("start error", err)
-			}
-			log.Println("restart~")
-		case "help", "h":
-			println(`Command
-	exit	退出进程	[E | quit | Q 快捷命令]
-	restart	重新启动命令	[rs | R]
-	help	帮助		[h]`)
-		}
-	}
 }

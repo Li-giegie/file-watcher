@@ -73,8 +73,8 @@ func main() {
 		Include:       config.Include,
 		Exclude:       config.Exclude,
 		FileHash:      file_watch.FileHashMD5{},
-		HandleFunc: func(id int, kind file_watch.EventKind, info file_watch.FileInfo) error {
-			if config.Preheat && id == 0 {
+		HandleFunc: func(batch, batchIndex int, kind file_watch.EventKind, info file_watch.FileInfo) error {
+			if config.Preheat && batch == 0 {
 				return nil
 			}
 			if config.SkipRoot && info.IsDir && info.Path == config.Root {

@@ -10,10 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"time"
 )
 
-type HandleFunc func(id int, kind EventKind, info FileInfo) error
+type HandleFunc func(batch, batchIndex int, kind EventKind, info FileInfo) error
 
 type FileHash interface {
 	FileHash(name string) ([]byte, error)
@@ -30,6 +31,7 @@ type Watcher struct {
 	cache         map[string]*FileInfo
 	ctx           context.Context
 	cancel        context.CancelFunc
+	isRunning     atomic.Bool
 }
 
 type Option func(w *Watcher)
@@ -83,6 +85,11 @@ func (k EventKind) String() string {
 }
 
 func (l *Watcher) Serve(ctx context.Context) error {
+	if !l.isRunning.CompareAndSwap(false, true) {
+		return errors.New("watcher is already running")
+	}
+	defer l.isRunning.Store(false)
+
 	l.Root = filepath.Clean(l.Root)
 	if _, err := os.Stat(l.Root); err != nil {
 		return err
@@ -111,14 +118,12 @@ func (l *Watcher) Serve(ctx context.Context) error {
 	l.ctx, l.cancel = context.WithCancel(context.Background())
 	defer l.cancel()
 
-	id := 0
-	for {
+	for batch := 0; ; batch++ {
 		select {
 		case <-ticker.C:
-			if err = l.check(id, exclude, include); err != nil {
+			if err = l.check(batch, exclude, include); err != nil {
 				return err
 			}
-			id++
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-l.ctx.Done():
@@ -127,8 +132,9 @@ func (l *Watcher) Serve(ctx context.Context) error {
 	}
 }
 
-func (l *Watcher) check(id int, exclude, include regexpSlice) error {
+func (l *Watcher) check(batch int, exclude, include regexpSlice) error {
 	exists := make(map[string]struct{})
+	batchIndex := newCounter(-1)
 	err := filepath.Walk(l.Root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			if l.ErrHandFunc != nil {
@@ -164,11 +170,11 @@ func (l *Watcher) check(id int, exclude, include regexpSlice) error {
 				Hash:    hash,
 			}
 			l.cache[path] = &fileInfo
-			return l.HandleFunc(id, KindCreate, fileInfo)
+			return l.HandleFunc(batch, batchIndex.Inc(), KindCreate, fileInfo)
 		}
 
 		if old.IsDir != info.IsDir() {
-			if err = l.HandleFunc(id, KindDelete, *old); err != nil {
+			if err = l.HandleFunc(batch, batchIndex.Inc(), KindDelete, *old); err != nil {
 				return err
 			}
 			old.Path = path
@@ -184,7 +190,7 @@ func (l *Watcher) check(id int, exclude, include regexpSlice) error {
 				}
 				old.Hash = hash
 			}
-			return l.HandleFunc(id, KindCreate, *old)
+			return l.HandleFunc(batch, batchIndex.Inc(), KindCreate, *old)
 		}
 
 		if old.IsDir {
@@ -203,7 +209,7 @@ func (l *Watcher) check(id int, exclude, include regexpSlice) error {
 			}
 			if !bytes.Equal(old.Hash, hash) {
 				old.Hash = hash
-				return l.HandleFunc(id, KindModify, *old)
+				return l.HandleFunc(batch, batchIndex.Inc(), KindModify, *old)
 			}
 		}
 		return nil
@@ -214,7 +220,7 @@ func (l *Watcher) check(id int, exclude, include regexpSlice) error {
 	for _, info := range l.cache {
 		if _, ok := exists[info.Path]; !ok {
 			delete(l.cache, info.Path)
-			if err = l.HandleFunc(id, KindDelete, *info); err != nil {
+			if err = l.HandleFunc(batch, batchIndex.Inc(), KindDelete, *info); err != nil {
 				return err
 			}
 		}
@@ -264,4 +270,16 @@ func (FileHashMD5) FileHash(filename string) ([]byte, error) {
 		return nil, err
 	}
 	return hash.Sum(nil), nil
+}
+
+func newCounter(n int) *counter {
+	var c = counter(n)
+	return &c
+}
+
+type counter int
+
+func (c *counter) Inc() int {
+	*c++
+	return int(*c)
 }
